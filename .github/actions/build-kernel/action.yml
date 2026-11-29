@@ -1099,10 +1099,17 @@ runs:
         fi
         # setup.sh clones from SukiSU's own Gitea, which resets connections when many jobs clone at
         # once; the clone dies before setup.sh links or edits anything, so a clean rerun is safe.
+        # Clone blobless first (16 MB instead of 69): setup.sh skips its own clone when KernelSU
+        # exists, and Kbuild only reads commits and tags, so the build count is unchanged.
+        KSU_REPO="$(grep -oE 'git clone https://[^ ]+' "$SUKISU_SETUP_SCRIPT" | head -n1 | cut -d' ' -f3 || true)"
         export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
         for attempt in 1 2 3; do
           rm -rf "$KERNEL_PLATFORM_FOLDER/KernelSU"
-          bash "$SUKISU_SETUP_SCRIPT" ${KSU_INPUT:+"$KSU_INPUT"} || true
+          if [ -n "$KSU_REPO" ] && ! git clone --filter=blob:none "$KSU_REPO" "$KERNEL_PLATFORM_FOLDER/KernelSU"; then
+            rm -rf "$KERNEL_PLATFORM_FOLDER/KernelSU"
+          else
+            bash "$SUKISU_SETUP_SCRIPT" ${KSU_INPUT:+"$KSU_INPUT"} || true
+          fi
           [ -d "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel" ] && break
           if [ "$attempt" -lt 3 ]; then
             echo "::warning::SukiSU setup attempt $attempt did not produce KernelSU; retrying in $((attempt * 30))s"

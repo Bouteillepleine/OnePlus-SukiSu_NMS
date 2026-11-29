@@ -12,7 +12,7 @@ SIGNER="$SCRIPTS_DIR/apk_signer_digest.py"
 mkdir -p "$OUT_DIR"
 dl="$(mktemp -d)"
 reasons=()
-build="" normal_path="" spoofed_path="" source_md=""
+build="" normal_path="" spoofed_path="" source_md="" src_host=""
 
 # The kernels are arm64, so of a per-ABI split build only arm64-v8a is of any
 # use here. The CI artifacts ship one un-split APK
@@ -114,6 +114,20 @@ GITEA_SLUG="${GITEA_SLUG:-shirkneko/SukiSU}"
 GITEA_REPO="$GITEA_HOST/$GITEA_SLUG"
 GITEA_API="$GITEA_HOST/api/v1/repos/$GITEA_SLUG"
 
+# Upstream's Gitea CI publishes every manager-ci build to cnb.cool, one commit per
+# run, and keeps the history, so an exact build stays findable after main moves on.
+# The manager-ci release on the Gitea itself carries no assets.
+CNB_REPO="${CNB_REPO:-https://cnb.cool/sukisu-nova/Release.git}"
+CNB_BRANCH="${CNB_BRANCH:-manager-ci}"
+CNB_WEB="${CNB_WEB:-https://cnb.cool/sukisu-nova/Release/-/tree/$CNB_BRANCH}"
+
+# Blobless: the tree of every commit for the names, then only the one APK taken.
+cnb_clone() {
+  [ -d "$dl/cnb" ] && return 0
+  timeout 120 git clone -q --filter=blob:none --no-checkout --branch "$CNB_BRANCH" \
+    "$CNB_REPO" "$dl/cnb" 2>/dev/null || { rm -rf "$dl/cnb"; return 1; }
+}
+
 REF_SIGNER=""
 signer_once() {
   [ -n "$REF_SIGNER" ] && { printf '%s' "$REF_SIGNER"; return 0; }
@@ -144,6 +158,9 @@ host_names() {
     gitea)  curl -fsSL -m 60 --retry 2 --retry-delay 3 "$GITEA_API/releases/tags/$2" 2>/dev/null \
               | jq -r '.assets[]?.name' 2>/dev/null || true ;;
     github) gh release view "$2" -R "$UPSTREAM" --json assets -q '.assets[].name' 2>/dev/null || true ;;
+    cnb)    { cnb_clone && git -C "$dl/cnb" rev-list HEAD | while read -r c; do
+                git -C "$dl/cnb" ls-tree -r --name-only "$c" -- apks/
+              done; } 2>/dev/null | sed 's|.*/||' | sort -u || true ;;
   esac
 }
 
@@ -153,6 +170,12 @@ host_fetch() {
     gitea)  curl -fsSL -m 300 --retry 3 --retry-delay 5 --retry-connrefused \
               -o "$dl/$3" "$GITEA_REPO/releases/download/$2/$3" ;;
     github) gh release download "$2" -R "$UPSTREAM" --pattern "$3" --dir "$dl" ;;
+    cnb)    local c
+            # ls-tree, not cat-file -e: testing a blob would fetch it from the promisor.
+            c="$(git -C "$dl/cnb" rev-list HEAD | while read -r c; do
+                   [ -n "$(git -C "$dl/cnb" ls-tree "$c" -- "apks/$3")" ] && { echo "$c"; break; }
+                 done)"
+            [ -n "$c" ] && timeout 300 git -C "$dl/cnb" show "$c:apks/$3" > "$dl/$3" ;;
   esac
 }
 
@@ -178,7 +201,9 @@ verify_signed() {
 # never by which host they live on. GitHub's manager-ci stopped being refreshed
 # on 2026-11-15 when upstream moved CI mirroring to cnb.cool: it held 30000 while
 # the stable release held 35000 and upstream's Gitea held the exact 35034, so
-# ranking by source shipped the worst of the three.
+# ranking by source shipped the worst of the three. The Gitea release has since
+# gone empty too (nm1.36.8-r2 shipped 35000 for driver 35122), so cnb.cool, where
+# that CI now publishes, is ranked alongside them.
 from_release() {
   local tags family t names n s tag fallback_tag fallback_normal b host cand
 
@@ -206,7 +231,7 @@ from_release() {
     host=github
   else
     # One line per candidate: "<build>\t<host>\t<tag>", best build first.
-    cand="$( { for host in gitea github; do
+    cand="$( { for host in cnb gitea github; do
                  b="$(best_at_or_below "$(host_names "$host" manager-ci)")"
                  [ -z "$b" ] || printf '%s\t%s\tmanager-ci\n' "$b" "$host"
                done
@@ -248,11 +273,12 @@ from_release() {
     fi
   fi
   build="$(build_of "$n")"
-  if [ "$host" = gitea ]; then
-    source_md="the upstream prerelease [$tag]($GITEA_REPO/releases/tag/$tag) on upstream's own Gitea -- GitHub's mirror of it is stale"
-  else
-    source_md="the upstream release [$tag](https://github.com/$UPSTREAM/releases/tag/$tag)"
-  fi
+  src_host="$host"
+  case "$host" in
+    gitea) source_md="the upstream prerelease [$tag]($GITEA_REPO/releases/tag/$tag) on upstream's own Gitea -- GitHub's mirror of it is stale" ;;
+    cnb)   source_md="upstream's CI build on [cnb.cool]($CNB_WEB), where upstream publishes every \`$tag\` run" ;;
+    *)     source_md="the upstream release [$tag](https://github.com/$UPSTREAM/releases/tag/$tag)" ;;
+  esac
 }
 
 # A tag build is served by its own release assets, so only reach for the CI
@@ -270,7 +296,7 @@ for source in $sources; do
     echo "::endgroup::"
     break
   fi
-  build="" normal_path="" spoofed_path="" source_md=""
+  build="" normal_path="" spoofed_path="" source_md="" src_host=""
   echo "::endgroup::"
 done
 
@@ -284,6 +310,8 @@ spoofed_name=""
 if [ -n "$spoofed_path" ]; then
   spoofed_name="SukiSU_$(build_of "$(basename "$spoofed_path")")_spoofed.apk"
   cp "$spoofed_path" "$OUT_DIR/$spoofed_name"
+elif [ "$src_host" = cnb ]; then
+  reasons+=("upstream publishes no spoofed package for its CI builds")
 else
   reasons+=("the spoofed package is not published for this ref, so take it from the \`Manager-spoofed\` artifact of the matching [Build Manager run](https://github.com/$UPSTREAM/actions/workflows/build-manager.yml)")
 fi

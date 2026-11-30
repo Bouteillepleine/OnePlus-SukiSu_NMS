@@ -114,19 +114,14 @@ GITEA_SLUG="${GITEA_SLUG:-shirkneko/SukiSU}"
 GITEA_REPO="$GITEA_HOST/$GITEA_SLUG"
 GITEA_API="$GITEA_HOST/api/v1/repos/$GITEA_SLUG"
 
-# Upstream's Gitea CI publishes every manager-ci build to cnb.cool, one commit per
-# run, and keeps the history, so an exact build stays findable after main moves on.
-# The manager-ci release on the Gitea itself carries no assets.
-CNB_REPO="${CNB_REPO:-https://cnb.cool/sukisu-nova/Release.git}"
-CNB_BRANCH="${CNB_BRANCH:-manager-ci}"
-CNB_WEB="${CNB_WEB:-https://cnb.cool/sukisu-nova/Release/-/tree/$CNB_BRANCH}"
-
-# Blobless: the tree of every commit for the names, then only the one APK taken.
-cnb_clone() {
-  [ -d "$dl/cnb" ] && return 0
-  timeout 120 git clone -q --filter=blob:none --no-checkout --branch "$CNB_BRANCH" \
-    "$CNB_REPO" "$dl/cnb" 2>/dev/null || { rm -rf "$dl/cnb"; return 1; }
-}
+# Upstream's Gitea CI publishes every manager-ci build as a rolling Codeberg
+# release; the manager-ci release on the Gitea itself carries no assets and links
+# there. Rolling means only the newest main build is on it. cnb.cool, the
+# previous home, now answers 403.
+CODEBERG_HOST="${CODEBERG_HOST:-https://codeberg.org}"
+CODEBERG_SLUG="${CODEBERG_SLUG:-zako_nya/SukiSU}"
+CODEBERG_REPO="$CODEBERG_HOST/$CODEBERG_SLUG"
+CODEBERG_API="$CODEBERG_HOST/api/v1/repos/$CODEBERG_SLUG"
 
 REF_SIGNER=""
 signer_once() {
@@ -158,9 +153,8 @@ host_names() {
     gitea)  curl -fsSL -m 60 --retry 2 --retry-delay 3 "$GITEA_API/releases/tags/$2" 2>/dev/null \
               | jq -r '.assets[]?.name' 2>/dev/null || true ;;
     github) gh release view "$2" -R "$UPSTREAM" --json assets -q '.assets[].name' 2>/dev/null || true ;;
-    cnb)    { cnb_clone && git -C "$dl/cnb" rev-list HEAD | while read -r c; do
-                git -C "$dl/cnb" ls-tree -r --name-only "$c" -- apks/
-              done; } 2>/dev/null | sed 's|.*/||' | sort -u || true ;;
+    codeberg) curl -fsSL -m 60 --retry 2 --retry-delay 3 "$CODEBERG_API/releases/tags/$2" 2>/dev/null \
+              | jq -r '.assets[]?.name' 2>/dev/null || true ;;
   esac
 }
 
@@ -170,12 +164,11 @@ host_fetch() {
     gitea)  curl -fsSL -m 300 --retry 3 --retry-delay 5 --retry-connrefused \
               -o "$dl/$3" "$GITEA_REPO/releases/download/$2/$3" ;;
     github) gh release download "$2" -R "$UPSTREAM" --pattern "$3" --dir "$dl" ;;
-    cnb)    local c
-            # ls-tree, not cat-file -e: testing a blob would fetch it from the promisor.
-            c="$(git -C "$dl/cnb" rev-list HEAD | while read -r c; do
-                   [ -n "$(git -C "$dl/cnb" ls-tree "$c" -- "apks/$3")" ] && { echo "$c"; break; }
-                 done)"
-            [ -n "$c" ] && timeout 300 git -C "$dl/cnb" show "$c:apks/$3" > "$dl/$3" ;;
+    # Codeberg downloads can stop short (a cancelled HTTP/2 stream, or a 200 that
+    # closes a few KB early) or stall, none of which curl retries by default.
+    codeberg) curl -fsSL --http1.1 -m 300 --speed-limit 4096 --speed-time 60 \
+              --retry 4 --retry-delay 10 --retry-all-errors \
+              -o "$dl/$3" "$CODEBERG_REPO/releases/download/$2/$3" ;;
   esac
 }
 
@@ -202,10 +195,10 @@ verify_signed() {
 # on 2026-11-15 when upstream moved CI mirroring to cnb.cool: it held 30000 while
 # the stable release held 35000 and upstream's Gitea held the exact 35034, so
 # ranking by source shipped the worst of the three. The Gitea release has since
-# gone empty too (nm1.36.8-r2 shipped 35000 for driver 35122), so cnb.cool, where
-# that CI now publishes, is ranked alongside them.
+# gone empty too, and on 2026-11-30 the CI moved from cnb.cool to Codeberg, which
+# is ranked alongside them.
 from_release() {
-  local tags family t names n s tag fallback_tag fallback_normal b host cand
+  local tags family t names n s tag fallback_tag fallback_normal b host cand fetched=0
 
   tags="$(gh release list -R "$UPSTREAM" -L 50 --json tagName,isPrerelease,isDraft \
     -q '.[] | select((.isPrerelease or .isDraft) | not) | .tagName')"
@@ -231,7 +224,7 @@ from_release() {
     host=github
   else
     # One line per candidate: "<build>\t<host>\t<tag>", best build first.
-    cand="$( { for host in cnb gitea github; do
+    cand="$( { for host in codeberg gitea github; do
                  b="$(best_at_or_below "$(host_names "$host" manager-ci)")"
                  [ -z "$b" ] || printf '%s\t%s\tmanager-ci\n' "$b" "$host"
                done
@@ -249,6 +242,13 @@ from_release() {
                | grep -E -- "${apk_re}(-spoofed)?\.apk\$" || true)"
       n="$(pick "$names" "")"
       [ -n "$n" ] || { echo "    no arm64 plain APK"; continue; }
+      # A host that lists the APK but cannot deliver it passes to the next candidate.
+      if ! { host_fetch "$host" "$t" "$n" && verify_signed "$dl/$n"; } </dev/null; then
+        echo "    could not download a verified $n from $host"
+        n=""
+        continue
+      fi
+      fetched=1
       s="$(pick "$names" "-spoofed")"
       tag="$t"
       if [ "$b" = "$DRIVER_VER" ]; then
@@ -262,8 +262,10 @@ from_release() {
     [ -n "$s" ] || echo "::warning::no release in the $KSU_REF family ships a spoofed manager; attaching the plain one from $tag only"
   fi
 
-  host_fetch "$host" "$tag" "$n" || return 1
-  verify_signed "$dl/$n" || return 1
+  if [ "$fetched" != 1 ]; then
+    host_fetch "$host" "$tag" "$n" || return 1
+    verify_signed "$dl/$n" || return 1
+  fi
   normal_path="$dl/$n"
   if [ -n "$s" ]; then
     if host_fetch "$host" "$tag" "$s" && verify_signed "$dl/$s"; then
@@ -276,7 +278,7 @@ from_release() {
   src_host="$host"
   case "$host" in
     gitea) source_md="the upstream prerelease [$tag]($GITEA_REPO/releases/tag/$tag) on upstream's own Gitea -- GitHub's mirror of it is stale" ;;
-    cnb)   source_md="upstream's CI build on [cnb.cool]($CNB_WEB), where upstream publishes every \`$tag\` run" ;;
+    codeberg) source_md="upstream's CI build on [Codeberg]($CODEBERG_REPO/releases/tag/$tag), where upstream publishes the newest \`$tag\` build" ;;
     *)     source_md="the upstream release [$tag](https://github.com/$UPSTREAM/releases/tag/$tag)" ;;
   esac
 }
@@ -310,7 +312,7 @@ spoofed_name=""
 if [ -n "$spoofed_path" ]; then
   spoofed_name="SukiSU_$(build_of "$(basename "$spoofed_path")")_spoofed.apk"
   cp "$spoofed_path" "$OUT_DIR/$spoofed_name"
-elif [ "$src_host" = cnb ]; then
+elif [ "$src_host" = codeberg ]; then
   reasons+=("upstream publishes no spoofed package for its CI builds")
 else
   reasons+=("the spoofed package is not published for this ref, so take it from the \`Manager-spoofed\` artifact of the matching [Build Manager run](https://github.com/$UPSTREAM/actions/workflows/build-manager.yml)")

@@ -110,6 +110,8 @@ fix_sukisu_init_c() {
   # go with it or they are implicit declarations.
   sed -i '/ksu_lsm_hook_init[[:space:]]*();/d' "$target" || true
   sed -i '/ksu_lsm_hook_exit[[:space:]]*();/d' "$target" || true
+  # Defined in hook/syscall_event_bridge.c, which SUSFS stops compiling.
+  sed -i '/^[[:space:]]*ksu_stop_ksud_execve_hook();$/d' "$target" || true
 
   sed -i \
 -e 's/\bksu_syscall_hook_manager_init[[:space:]]*(/ksu_syscall_hook_init(/g' \

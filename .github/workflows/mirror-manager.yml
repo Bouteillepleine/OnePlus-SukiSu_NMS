@@ -1,0 +1,71 @@
+name: Mirror SukiSU manager builds
+
+# Codeberg's manager-ci release is rolling: it holds only upstream's newest
+# build, so by release time it has often moved past the driver we built. This
+# keeps every build in a draft release that fetch_manager.sh ranks with the rest.
+
+permissions:
+  contents: write
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: mirror-manager
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      TAG: manager-archive
+      KEEP: 30
+      CODEBERG: https://codeberg.org/zako_nya/SukiSU
+      CODEBERG_API: https://codeberg.org/api/v1/repos/zako_nya/SukiSU
+      # The certificate the kernel checks in manager/apk_sign.c.
+      SIGNER_SHA: 947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github/scripts
+
+      - name: Mirror new builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk_re='^SukiSU(_[A-Za-z]+)?_[^_]*_[0-9]+-arm64-v8a-release\.apk$'
+
+          if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$REPO" --draft --title "SukiSU manager archive" \
+              --notes "Upstream manager-ci builds, mirrored from Codeberg for fetch_manager.sh."
+          fi
+          have="$(gh release view "$TAG" -R "$REPO" --json assets -q '.assets[].name')"
+
+          want="$(curl -fsSL -m 60 --retry 3 "$CODEBERG_API/releases/tags/manager-ci" \
+                  | jq -r '.assets[]?.name' | grep -E -- "$apk_re" || true)"
+          [ -n "$want" ] || { echo "::warning::Codeberg manager-ci lists no arm64 manager"; exit 0; }
+
+          dl="$(mktemp -d)"
+          for n in $want; do
+            if grep -qxF "$n" <<< "$have"; then echo "have $n"; continue; fi
+            curl -fsSL --http1.1 -m 300 --speed-limit 4096 --speed-time 60 \
+              --retry 4 --retry-delay 10 --retry-all-errors \
+              -o "$dl/$n" "$CODEBERG/releases/download/manager-ci/$n"
+            python3 -I .github/scripts/apk_signer_digest.py "$dl/$n" "$SIGNER_SHA" >/dev/null
+            gh release upload "$TAG" -R "$REPO" "$dl/$n"
+            echo "::notice::mirrored $n"
+          done
+
+          # Keep the newest $KEEP builds.
+          gh release view "$TAG" -R "$REPO" --json assets -q '.assets[].name' \
+            | sed -nE 's/.*_([0-9]+)-arm64-v8a-release\.apk$/\1 &/p' \
+            | sort -k1,1nr | awk -v k="$KEEP" '!($1 in s) { s[$1]; c++ } c > k { print $2 }' \
+            | while read -r old; do
+                gh release delete-asset "$TAG" "$old" -R "$REPO" -y
+                echo "pruned $old"
+              done

@@ -123,6 +123,9 @@ CODEBERG_SLUG="${CODEBERG_SLUG:-zako_nya/SukiSU}"
 CODEBERG_REPO="$CODEBERG_HOST/$CODEBERG_SLUG"
 CODEBERG_API="$CODEBERG_HOST/api/v1/repos/$CODEBERG_SLUG"
 
+# mirror-manager.yml copies every Codeberg build into this draft release.
+ARCHIVE_TAG=manager-archive
+
 REF_SIGNER=""
 signer_once() {
   [ -n "$REF_SIGNER" ] && { printf '%s' "$REF_SIGNER"; return 0; }
@@ -155,6 +158,8 @@ host_names() {
     github) gh release view "$2" -R "$UPSTREAM" --json assets -q '.assets[].name' 2>/dev/null || true ;;
     codeberg) curl -fsSL -m 60 --retry 2 --retry-delay 3 "$CODEBERG_API/releases/tags/$2" 2>/dev/null \
               | jq -r '.assets[]?.name' 2>/dev/null || true ;;
+    archive) [ -z "${GITHUB_REPOSITORY:-}" ] || gh release view "$2" -R "$GITHUB_REPOSITORY" \
+              --json assets -q '.assets[].name' 2>/dev/null || true ;;
   esac
 }
 
@@ -169,6 +174,7 @@ host_fetch() {
     codeberg) curl -fsSL --http1.1 -m 300 --speed-limit 4096 --speed-time 60 \
               --retry 4 --retry-delay 10 --retry-all-errors \
               -o "$dl/$3" "$CODEBERG_REPO/releases/download/$2/$3" ;;
+    archive) gh release download "$2" -R "$GITHUB_REPOSITORY" --pattern "$3" --dir "$dl" ;;
   esac
 }
 
@@ -196,7 +202,7 @@ verify_signed() {
 # the stable release held 35000 and upstream's Gitea held the exact 35034, so
 # ranking by source shipped the worst of the three. The Gitea release has since
 # gone empty too, and on 2026-11-30 the CI moved from cnb.cool to Codeberg, which
-# is ranked alongside them.
+# is ranked alongside them, as is our own archive of past Codeberg builds.
 from_release() {
   local tags family t names n s tag fallback_tag fallback_normal b host cand fetched=0
 
@@ -228,6 +234,8 @@ from_release() {
                  b="$(best_at_or_below "$(host_names "$host" manager-ci)")"
                  [ -z "$b" ] || printf '%s\t%s\tmanager-ci\n' "$b" "$host"
                done
+               b="$(best_at_or_below "$(host_names archive "$ARCHIVE_TAG")")"
+               [ -z "$b" ] || printf '%s\tarchive\t%s\n' "$b" "$ARCHIVE_TAG"
                t="$(head -n1 <<< "$tags")"
                b="$(best_at_or_below "$(host_names github "$t")")"
                [ -z "$b" ] || printf '%s\tgithub\t%s\n' "$b" "$t"
@@ -279,6 +287,7 @@ from_release() {
   case "$host" in
     gitea) source_md="the upstream prerelease [$tag]($GITEA_REPO/releases/tag/$tag) on upstream's own Gitea -- GitHub's mirror of it is stale" ;;
     codeberg) source_md="upstream's CI build on [Codeberg]($CODEBERG_REPO/releases/tag/$tag), where upstream publishes the newest \`$tag\` build" ;;
+    archive) source_md="upstream's CI build from [Codeberg]($CODEBERG_REPO/releases/tag/manager-ci), kept by this repo's mirror since Codeberg holds only the newest build" ;;
     *)     source_md="the upstream release [$tag](https://github.com/$UPSTREAM/releases/tag/$tag)" ;;
   esac
 }
@@ -312,7 +321,7 @@ spoofed_name=""
 if [ -n "$spoofed_path" ]; then
   spoofed_name="SukiSU_$(build_of "$(basename "$spoofed_path")")_spoofed.apk"
   cp "$spoofed_path" "$OUT_DIR/$spoofed_name"
-elif [ "$src_host" = codeberg ]; then
+elif [ "$src_host" = codeberg ] || [ "$src_host" = archive ]; then
   reasons+=("upstream publishes no spoofed package for its CI builds")
 else
   reasons+=("the spoofed package is not published for this ref, so take it from the \`Manager-spoofed\` artifact of the matching [Build Manager run](https://github.com/$UPSTREAM/actions/workflows/build-manager.yml)")

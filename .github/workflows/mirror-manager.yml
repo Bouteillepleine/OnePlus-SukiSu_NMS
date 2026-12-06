@@ -1,15 +1,16 @@
 name: Mirror SukiSU manager builds
 
 # Codeberg's manager-ci release is rolling: it holds only upstream's newest
-# build, so by release time it has often moved past the driver we built. This
-# keeps every build in a draft release that fetch_manager.sh ranks with the rest.
+# build, so by release time it has often moved past the driver we built. Once a
+# week this copies the current one into a draft release that fetch_manager.sh
+# ranks with the rest.
 
 permissions:
   contents: write
 
 on:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '17 4 * * 0' # Sundays 04:17 UTC
   workflow_dispatch:
 
 concurrency:

@@ -123,7 +123,7 @@ CODEBERG_SLUG="${CODEBERG_SLUG:-zako_nya/SukiSU}"
 CODEBERG_REPO="$CODEBERG_HOST/$CODEBERG_SLUG"
 CODEBERG_API="$CODEBERG_HOST/api/v1/repos/$CODEBERG_SLUG"
 
-# mirror-manager.yml copies every Codeberg build into this draft release.
+# mirror-manager.yml copies the current Codeberg build here weekly.
 ARCHIVE_TAG=manager-archive
 
 REF_SIGNER=""

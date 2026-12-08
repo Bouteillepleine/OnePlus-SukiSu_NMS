@@ -28,7 +28,7 @@ on:
         description: 'Device/prefix to canary-build'
         required: false
         type: string
-        default: 'OP15-6.12.81'
+        default: 'OP-SNAPDRAGON-6.12.81'
 
 permissions:
   contents: write
@@ -51,7 +51,7 @@ jobs:
       # tp_marker.h include susfs anchors on -- so a red canary build carried no
       # information about drift for as long as that stood.
       KSU_OPTIONS: '[{"type":"SUKISU","hash":"main"}]'
-      CANARY_TARGET: ${{ github.event.inputs.canary_target || 'OP15-6.12.81' }}
+      CANARY_TARGET: ${{ github.event.inputs.canary_target || 'OP-SNAPDRAGON-6.12.81' }}
     steps:
       - name: Collect upstream HEADs
         run: |

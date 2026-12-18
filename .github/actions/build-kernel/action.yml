@@ -1096,18 +1096,23 @@ runs:
         KSU_INPUT="${{ inputs.ksu_branch_or_hash }}"
         SETUP_REF="${KSU_INPUT:-main}"
 
-        # SukiSU's Gitea moved to git.nya.shirkneko.top:20003 in 2026-12; GitHub mirrors it
-        # (its branches lag, but every commit is fetchable by sha).
+        # SukiSU's Gitea (git.nya.shirkneko.top:20003) does not answer GitHub's runners, and
+        # GitHub's mirror stopped in 2026-11. Codeberg mirrors the Gitea with every commit, so
+        # it goes first; the Gitea gets a short try, a dead host cost 11 min per build.
+        SUKISU_CODEBERG="https://codeberg.org/shirkneko/SukiSU"
         SUKISU_GITEA="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU"
         SUKISU_GITHUB="https://github.com/SukiSU-Nova/SukiSU-Nova"
         echo "Downloading SukiSU setup script from $SETUP_REF..."
         got_setup=""
-        for url in "$SUKISU_GITEA/raw/${SETUP_REF}/kernel/setup.sh" \
+        for url in "$SUKISU_CODEBERG/raw/${SETUP_REF}/kernel/setup.sh" \
+                   "$SUKISU_GITEA/raw/${SETUP_REF}/kernel/setup.sh" \
                    "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/${SETUP_REF}/kernel/setup.sh" \
-                   "$SUKISU_GITEA/raw/main/kernel/setup.sh" \
+                   "$SUKISU_CODEBERG/raw/main/kernel/setup.sh" \
                    "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh"; do
+          tries=(--retry 3 --retry-delay 5 --retry-all-errors)
+          case "$url" in "$SUKISU_GITEA"/*) tries=(--connect-timeout 10 -m 60) ;; esac
           if curl --fail --location --proto '=https' --tlsv1.2 -LSs \
-            --retry 3 --retry-delay 5 --retry-all-errors \
+            "${tries[@]}" \
             "$url" -o "$SUKISU_SETUP_SCRIPT"; then
             got_setup="$url"; break
           fi
@@ -1140,11 +1145,13 @@ runs:
         export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
         for attempt in 1 2 3; do
           fetched=""
-          for KSU_REPO in "$SUKISU_GITEA" "$SUKISU_GITHUB"; do
+          for KSU_REPO in "$SUKISU_CODEBERG" "$SUKISU_GITEA" "$SUKISU_GITHUB"; do
+            limit=900
+            [ "$KSU_REPO" = "$SUKISU_GITEA" ] && limit=60
             rm -rf "$KERNEL_PLATFORM_FOLDER/KernelSU"
             if git init -q "$KERNEL_PLATFORM_FOLDER/KernelSU" \
               && git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" remote add origin "$KSU_REPO" \
-              && git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" fetch -q --filter=blob:none origin "${KSU_INPUT:-main}" \
+              && timeout "$limit" git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" fetch -q --filter=blob:none origin "${KSU_INPUT:-main}" \
               && git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" checkout -q -B main FETCH_HEAD; then
               fetched=1; echo "SukiSU fetched from $KSU_REPO"; break
             fi
@@ -3410,7 +3417,7 @@ runs:
           echo "| **SukiSU Version** | ${KSUVER:-unknown} |"
           
           if [ "$KSU_SHA" != "unknown" ]; then
-            echo "| **SukiSU Commit** | [\`${KSU_SHA:0:8}\`](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/commit/$KSU_SHA) |"
+            echo "| **SukiSU Commit** | [\`${KSU_SHA:0:8}\`](https://codeberg.org/shirkneko/SukiSU/commit/$KSU_SHA) |"
           else
             echo "| **SukiSU Commit** | unknown |"
           fi

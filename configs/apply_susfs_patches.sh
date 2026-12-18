@@ -649,6 +649,14 @@ text = re.sub(
     flags=re.S,
 )
 
+# 86be1f15 form: ksu_mark_task() lives in tp_marker.o, which the susfs build drops.
+text = re.sub(
+    r'\n[ \t]*rcu_read_lock\(\);[ \t]*\n[ \t]*for_each_thread[ \t]*\([ \t]*p[ \t]*,[ \t]*t[ \t]*\)[ \t]*\{\n[ \t]*ksu_mark_task[ \t]*\([ \t]*t[ \t]*,[ \t]*true[ \t]*\);[ \t]*\n[ \t]*\}\n[ \t]*rcu_read_unlock\(\);[ \t]*\n',
+    "\n",
+    text,
+    flags=re.S,
+)
+
 path.write_text(text)
 
 PY
@@ -674,8 +682,8 @@ echo "::error::Unguarded disable_seccomp() still remains in $target"
 exit 1
   fi
 
-  if grep -nE 'ksu_set_task_tracepoint_flag[[:space:]]*\(' "$target"; then
-echo "::error::ksu_set_task_tracepoint_flag() still remains in $target"
+  if grep -nE '(ksu_set_task_tracepoint_flag|ksu_mark_task)[[:space:]]*\(' "$target"; then
+echo "::error::task tracepoint marking still remains in $target"
 exit 1
   fi
 
@@ -1553,6 +1561,36 @@ sed -i 's|^extern bool allow_shell;|&\n#ifdef MODULE\nextern bool ksu_bundled;\n
     sed -i 's|^#include "manager/manager_identity.h"$|#include "feature/mount_hide.h"\n&|' "$k/hook/setuid_hook.c"
     echo "  hoisted feature/mount_hide.h above the susfs setuid_hook anchor"
   fi
+
+  # SukiSU 86be1f15 (tiann/KernelSU#4099) swapped the tracepoint-flag calls in
+  # ksu_handle_setresuid() for ksu_mark_task()/ksu_unmark_current(). The susfs hunk
+  # deletes those lines along with the rest of the old handler, so put back the text
+  # it anchors on: the file is then byte-identical to 4af42700's and the hunk applies.
+  if [ -f "$k/hook/setuid_hook.c" ] && grep -q 'ksu_unmark_current();' "$k/hook/setuid_hook.c"; then
+    python3 - "$k/hook/setuid_hook.c" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+for new, old in (
+    ("        ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);\n"
+     "        spin_unlock_irq(&current->sighand->siglock);\n\n"
+     "        ksu_mark_task(current, true);\n        ksu_install_fd();\n",
+     "        ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);\n"
+     "        ksu_set_task_tracepoint_flag(current);\n"
+     "        spin_unlock_irq(&current->sighand->siglock);\n\n"
+     "        ksu_install_fd();\n"),
+    ("        }\n        ksu_mark_task(current, true);\n    } else {\n"
+     "        ksu_unmark_current();\n    }\n",
+     "        }\n        ksu_set_task_tracepoint_flag(current);\n    } else {\n"
+     "        ksu_clear_task_tracepoint_flag_if_needed(current);\n    }\n"),
+):
+    if t.count(new) != 1:
+        sys.exit("setuid_hook.c: ksu_mark_task form changed, cannot restore the susfs anchor")
+    t = t.replace(new, old)
+p.write_text(t)
+PY
+    echo "  restored the tracepoint-flag lines the susfs setuid_hook hunk anchors on"
+  fi
 }
 
 # =============================================================================
@@ -2271,8 +2309,8 @@ echo "::error::Unguarded disable_seccomp() still exists in drivers/kernelsu/poli
 exit 1
   fi
 
-  if grep -nE 'ksu_set_task_tracepoint_flag[[:space:]]*\(' drivers/kernelsu/policy/app_profile.c; then
-echo "::error::ksu_set_task_tracepoint_flag() still exists in drivers/kernelsu/policy/app_profile.c"
+  if grep -nE '(ksu_set_task_tracepoint_flag|ksu_mark_task)[[:space:]]*\(' drivers/kernelsu/policy/app_profile.c; then
+echo "::error::task tracepoint marking still exists in drivers/kernelsu/policy/app_profile.c"
 exit 1
   fi
 fi

@@ -47,7 +47,7 @@ on:
         type: boolean
         default: true
       ksu_options:
-        description: 'Enter SukiSU build json. hash = pinned (the commit in .github/pins.json), or any branch, tag or sha in shirkneko/SukiSU on the upstream Gitea (GitHub mirrors it, days behind). The Nova rename deleted every v4.x tag, so pick a sha rather than a tag.'
+        description: 'Enter SukiSU build json. hash = pinned (the commit in .github/pins.json), or any branch, tag or sha in shirkneko/SukiSU on its Gitea (git.nya.shirkneko.top:20003). The Nova rename deleted every v4.x tag, so pick a sha rather than a tag.'
         required: true
         type: string
         default: '[{"type":"SUKISU","hash":"pinned"}]'
@@ -335,17 +335,8 @@ jobs:
           ksu_ref=$(echo "$ksu_options_normalized" | jq -r '.[0].hash')
           ksu_ref="${ksu_pin_sha:-$ksu_ref}"
           
-          # Resolve on the host we clone FROM. kernel/setup.sh clones
-          # git.zako.shirkneko.top unconditionally (byte-identical copy on both
-          # hosts, sha256 3b957d85), while this step used to resolve on GitHub --
-          # whose mirror ran 34 commits behind on 2026-11-19. So the checkout was
-          # an old oid out of a current tree, and because kernel/Kbuild reads
-          # LOCAL_COUNT from zako's API the driver version described zako's head
-          # while the code was the older commit: nm1.36.0-r2 shipped 35038 built
-          # from count 4008 (= 35004). No GitHub fallback on purpose -- the clone
-          # already hard-depends on this host, so falling back to the mirror only
-          # reinstates the skew while looking like resilience.
-          KSU_REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU"
+          # Resolve on SukiSU's Gitea: GitHub mirrors it, but its branches lag.
+          KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU"
 
           echo "Resolving $ksu_type hash ($ksu_ref) on $KSU_REPO_URL..."
 
@@ -374,7 +365,7 @@ jobs:
                 [ -n "$resolved_sha" ] && break
               fi
               RETRY_COUNT=$((RETRY_COUNT + 1))
-              echo "::warning::zako ref resolve failed (Attempt $RETRY_COUNT/$MAX_RETRIES). Retrying in ${RETRY_DELAY}s..."
+              echo "::warning::SukiSU ref resolve failed (Attempt $RETRY_COUNT/$MAX_RETRIES). Retrying in ${RETRY_DELAY}s..."
               sleep $RETRY_DELAY
             done
           fi

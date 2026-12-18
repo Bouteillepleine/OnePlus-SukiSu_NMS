@@ -1096,20 +1096,25 @@ runs:
         KSU_INPUT="${{ inputs.ksu_branch_or_hash }}"
         SETUP_REF="${KSU_INPUT:-main}"
 
+        # SukiSU's Gitea moved to git.nya.shirkneko.top:20003 in 2026-12; GitHub mirrors it
+        # (its branches lag, but every commit is fetchable by sha).
+        SUKISU_GITEA="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU"
+        SUKISU_GITHUB="https://github.com/SukiSU-Nova/SukiSU-Nova"
         echo "Downloading SukiSU setup script from $SETUP_REF..."
-        if ! curl --fail --location --proto '=https' --tlsv1.2 -LSs \
-          --retry 5 --retry-delay 5 --retry-all-errors \
-          "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/${SETUP_REF}/kernel/setup.sh" \
-          -o "$SUKISU_SETUP_SCRIPT"; then
-          echo "::warning::setup.sh not available at $SETUP_REF, falling back to main"
-          if ! curl --fail --location --proto '=https' --tlsv1.2 -LSs \
-            --retry 5 --retry-delay 5 --retry-all-errors \
-            "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/main/kernel/setup.sh" \
-            -o "$SUKISU_SETUP_SCRIPT"; then
-            echo "::error::Failed to download SukiSU setup.sh after retries"
-            exit 1
+        got_setup=""
+        for url in "$SUKISU_GITEA/raw/${SETUP_REF}/kernel/setup.sh" \
+                   "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/${SETUP_REF}/kernel/setup.sh" \
+                   "$SUKISU_GITEA/raw/main/kernel/setup.sh" \
+                   "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh"; do
+          if curl --fail --location --proto '=https' --tlsv1.2 -LSs \
+            --retry 3 --retry-delay 5 --retry-all-errors \
+            "$url" -o "$SUKISU_SETUP_SCRIPT"; then
+            got_setup="$url"; break
           fi
-        fi
+          echo "::warning::setup.sh not available at $url"
+        done
+        [ -n "$got_setup" ] || { echo "::error::Failed to download SukiSU setup.sh"; exit 1; }
+        echo "setup.sh from $got_setup"
 
         SCRIPT_SIZE="$(stat -c%s "$SUKISU_SETUP_SCRIPT")"
         if [ "$SCRIPT_SIZE" -lt 512 ]; then
@@ -1129,18 +1134,27 @@ runs:
         else
           echo "Using SukiSU branch/hash: $KSU_INPUT"
         fi
-        # setup.sh clones from SukiSU's own Gitea, which resets connections when many jobs clone at
-        # once; the clone dies before setup.sh links or edits anything, so a clean rerun is safe.
-        # Clone blobless first (16 MB instead of 69): setup.sh skips its own clone when KernelSU
-        # exists, and Kbuild only reads commits and tags, so the build count is unchanged.
-        KSU_REPO="$(grep -oE 'git clone https://[^ ]+' "$SUKISU_SETUP_SCRIPT" | head -n1 | cut -d' ' -f3 || true)"
+        # Fetch the commit blobless and name it main: Kbuild counts `rev-list --count main`
+        # when its Gitea API call fails, which then counts up to the commit built.
+        # setup.sh skips its own clone when KernelSU exists.
         export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
         for attempt in 1 2 3; do
-          rm -rf "$KERNEL_PLATFORM_FOLDER/KernelSU"
-          if [ -n "$KSU_REPO" ] && ! git clone --filter=blob:none "$KSU_REPO" "$KERNEL_PLATFORM_FOLDER/KernelSU"; then
+          fetched=""
+          for KSU_REPO in "$SUKISU_GITEA" "$SUKISU_GITHUB"; do
             rm -rf "$KERNEL_PLATFORM_FOLDER/KernelSU"
-          else
+            if git init -q "$KERNEL_PLATFORM_FOLDER/KernelSU" \
+              && git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" remote add origin "$KSU_REPO" \
+              && git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" fetch -q --filter=blob:none origin "${KSU_INPUT:-main}" \
+              && git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" checkout -q -B main FETCH_HEAD; then
+              fetched=1; echo "SukiSU fetched from $KSU_REPO"; break
+            fi
+            echo "::warning::SukiSU fetch from $KSU_REPO failed"
+          done
+          if [ -n "$fetched" ]; then
+            echo "SukiSU at $(git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" log -1 --format='%h %cd %s'), $(git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" rev-list --count main) commits"
             bash "$SUKISU_SETUP_SCRIPT" ${KSU_INPUT:+"$KSU_INPUT"} || true
+          else
+            rm -rf "$KERNEL_PLATFORM_FOLDER/KernelSU"
           fi
           [ -d "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel" ] && break
           if [ "$attempt" -lt 3 ]; then
@@ -1217,7 +1231,7 @@ runs:
           sed -i 's#^KSU_VERSION_FULL :=.*#KSU_VERSION_FULL := v$(VERSION_TAG)-⚡Nova⚡@SukiSU#' "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kbuild" || true
         fi
 
-        # Kbuild counts zako's $(REPO_BRANCH) at compile time, so a push mid-run split
+        # Kbuild counts the Gitea's $(REPO_BRANCH) at compile time, so a push mid-run split
         # nm1.36.0-r3 across 35049/35050 for one commit. Count up to the commit built.
         KB="$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kbuild"
         if [ -f "$KB" ] && grep -q 'RELEASE_COMMITS' "$KB"; then
@@ -3396,7 +3410,7 @@ runs:
           echo "| **SukiSU Version** | ${KSUVER:-unknown} |"
           
           if [ "$KSU_SHA" != "unknown" ]; then
-            echo "| **SukiSU Commit** | [\`${KSU_SHA:0:8}\`](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/commit/$KSU_SHA) |"
+            echo "| **SukiSU Commit** | [\`${KSU_SHA:0:8}\`](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/commit/$KSU_SHA) |"
           else
             echo "| **SukiSU Commit** | unknown |"
           fi

@@ -47,7 +47,7 @@ on:
         type: boolean
         default: true
       ksu_options:
-        description: 'Enter SukiSU build json. hash = pinned (the commit in .github/pins.json), or any branch, tag or sha in shirkneko/SukiSU on its Gitea (git.nya.shirkneko.top:20003). The Nova rename deleted every v4.x tag, so pick a sha rather than a tag.'
+        description: 'Enter SukiSU build json. hash = pinned (the commit in .github/pins.json), or any branch, tag or sha in shirkneko/SukiSU (its Gitea, mirrored on codeberg.org). The Nova rename deleted every v4.x tag, so pick a sha rather than a tag.'
         required: true
         type: string
         default: '[{"type":"SUKISU","hash":"pinned"}]'
@@ -335,8 +335,9 @@ jobs:
           ksu_ref=$(echo "$ksu_options_normalized" | jq -r '.[0].hash')
           ksu_ref="${ksu_pin_sha:-$ksu_ref}"
           
-          # Resolve on SukiSU's Gitea: GitHub mirrors it, but its branches lag.
-          KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU"
+          # Resolve on Codeberg's mirror of SukiSU's Gitea: the Gitea does not answer
+          # GitHub's runners, and GitHub's mirror stopped in 2026-11.
+          KSU_REPO_URL="https://codeberg.org/shirkneko/SukiSU"
 
           echo "Resolving $ksu_type hash ($ksu_ref) on $KSU_REPO_URL..."
 
@@ -352,7 +353,7 @@ jobs:
             RETRY_DELAY=5 # Seconds to wait between retries
             until [ $RETRY_COUNT -ge $MAX_RETRIES ]; do
               # An absent ref is rc=0 with empty output, so test the output.
-              LS="$(git ls-remote "$KSU_REPO_URL" \
+              LS="$(timeout 120 git ls-remote "$KSU_REPO_URL" \
                       "refs/heads/$ksu_ref" "refs/tags/$ksu_ref" 2>/dev/null || true)"
               if [ -n "$LS" ]; then
                 # Branch before tag, as the old refs/heads-then-refs/tags query

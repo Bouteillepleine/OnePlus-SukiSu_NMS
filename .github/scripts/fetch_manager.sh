@@ -109,7 +109,7 @@ from_nightly_link() {
 
 # Upstream's own Gitea. kernel/Kbuild already reads LOCAL_COUNT from this host, so
 # it is where the driver version itself comes from; GitHub is a mirror of it.
-GITEA_HOST="${GITEA_HOST:-https://git.zako.shirkneko.top:20004}"
+GITEA_HOST="${GITEA_HOST:-https://git.nya.shirkneko.top:20003}"
 GITEA_SLUG="${GITEA_SLUG:-shirkneko/SukiSU}"
 GITEA_REPO="$GITEA_HOST/$GITEA_SLUG"
 GITEA_API="$GITEA_HOST/api/v1/repos/$GITEA_SLUG"

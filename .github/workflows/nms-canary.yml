@@ -78,15 +78,11 @@ jobs:
           done <<'GITLAB'
           simonpunk/susfs4ksu#gki-android16-6.12#susfs kernel patch, UNPINNED
           GITLAB
-          # SukiSU develops on its own Forgejo and GitHub only mirrors it, days
-          # behind: SukiSU-Nova/SukiSU-Nova@main still read 1439545f on 2026-11-19
-          # while this host was 35 commits ahead. Watching the mirror meant drift
-          # was reported days after it happened, which is the window this workflow
-          # exists to close. The builder resolves its ref on this same host.
+          # SukiSU develops on its own Forgejo; GitHub mirrors it, but its branches lag.
           while IFS='#' read -r slug ref note; do
             [ -n "$slug" ] || continue
             sha=$(curl -fsS --max-time 60 \
-                    "https://git.zako.shirkneko.top:20004/api/v1/repos/$slug/commits?sha=$ref&limit=1" \
+                    "https://git.nya.shirkneko.top:20003/api/v1/repos/$slug/commits?sha=$ref&limit=1" \
                     2>/dev/null | jq -r '.[0].sha // empty' || true)
             [ -n "$sha" ] || sha=UNREACHABLE
             printf '%s %s %s (%s)\n' "$slug" "$ref" "$sha" "$note" >> heads.txt

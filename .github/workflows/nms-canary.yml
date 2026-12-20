@@ -63,8 +63,6 @@ jobs:
             [ -n "$sha" ] || sha=UNREACHABLE
             printf '%s %s %s (%s)\n' "$repo" "$ref" "$sha" "$note" >> heads.txt
           done <<'SOURCES'
-          KernelSU-Next/KernelSU-Next#dev#KSUN root impl
-          Baka-SU/BakaSU#main#BakaSU root impl
           Bouteillepleine/kernel_patches#main#our _ghost/_pathhide/_hook
           Bouteillepleine/NoMount-Suite#main#Prism engine src
           vc-teahouse/Baseband-guard#main#baseband guard
@@ -133,7 +131,8 @@ jobs:
             done < <(grep UNREACHABLE heads.txt || true)
             [ "$unseen" = 0 ] || exit 1
             sort -o now.cmp now.cmp
-            sort heads.prev > prev.cmp
+            awk '{print $1" "$2" "}' heads.txt > tracked.txt
+            sort heads.prev | grep -F -f tracked.txt > prev.cmp || true
           else
             cp heads.txt now.cmp
             : > prev.cmp

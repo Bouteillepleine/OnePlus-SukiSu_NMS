@@ -1563,10 +1563,12 @@ sed -i 's|^extern bool allow_shell;|&\n#ifdef MODULE\nextern bool ksu_bundled;\n
   fi
 
   # SukiSU 86be1f15 (tiann/KernelSU#4099) swapped the tracepoint-flag calls in
-  # ksu_handle_setresuid() for ksu_mark_task()/ksu_unmark_current(). The susfs hunk
-  # deletes those lines along with the rest of the old handler, so put back the text
-  # it anchors on: the file is then byte-identical to 4af42700's and the hunk applies.
-  if [ -f "$k/hook/setuid_hook.c" ] && grep -q 'ksu_unmark_current();' "$k/hook/setuid_hook.c"; then
+  # ksu_handle_setresuid() for ksu_mark_task()/ksu_unmark_current(). An enable patch
+  # from before susfs synced with #4099 deletes the old lines, so put back the text
+  # it anchors on. From the 2026-12-17 sync on the patch anchors on the new lines
+  # itself, so leave the tree alone then.
+  if [ -f "$k/hook/setuid_hook.c" ] && grep -q 'ksu_unmark_current();' "$k/hook/setuid_hook.c" \
+     && grep -q '^-        ksu_set_task_tracepoint_flag(current);' "$SUSFS_FOLDER/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"; then
     python3 - "$k/hook/setuid_hook.c" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])

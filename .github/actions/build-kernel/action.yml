@@ -2128,6 +2128,21 @@ runs:
           ;;
         esac
 
+        # On 6.12 the patch alone never calls update_curr_bore(): this script adds the
+        # hooks, so a missing script stops the build.
+        SURGERY="$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/bore_612_surgery.py"
+        if [ "${KERNEL_VER}" = "6.12" ] \
+           && grep -q 'sched_burst_protect_slice_cond_key' "$COMMON_KERNEL_FOLDER/kernel/sched/bore.c" 2>/dev/null; then
+          [ -f "$SURGERY" ] || { echo "::error::BORE 7.0.x needs scripts/bore_612_surgery.py from this patches_ref"; exit 1; }
+          cd "$COMMON_KERNEL_FOLDER"
+          python3 -I "$SURGERY" || { echo "::error::BORE 6.12 surgery failed"; exit 1; }
+          VERIFY="$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/verify_bore_612.py"
+          if [ -f "$VERIFY" ]; then
+            python3 -I "$VERIFY" "$COMMON_KERNEL_FOLDER" \
+              || { echo "::error::BORE hook placement verification failed"; exit 1; }
+          fi
+        fi
+
         DEFCONFIG="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
         if ! grep -q "^CONFIG_SCHED_BORE=" "$DEFCONFIG"; then
           echo "CONFIG_SCHED_BORE=y" >> "$DEFCONFIG"

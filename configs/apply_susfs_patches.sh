@@ -1994,15 +1994,6 @@ sed -i '/#include <linux\/cpufreq_times.h>/a #include <linux\/dma-buf.h>' ./fs/p
   fi
 fi
 
-SELINUXFS_REL="security/selinux/selinuxfs.c"
-SELINUXFS_PATH="$COMMON_KERNEL_FOLDER/$SELINUXFS_REL"
-SELINUXFS_BACKUP=""
-
-if [ -f "$SELINUXFS_PATH" ]; then
-  SELINUXFS_BACKUP="${RUNNER_TEMP:-/tmp}/selinuxfs.c.before_susfs.$$"
-  cp -a "$SELINUXFS_PATH" "$SELINUXFS_BACKUP"
-fi
-
 SUSFS_BRANCH_LOCAL="${SUSFS_KERNEL_BRANCH_LOCAL:-${SUSFS_KERNEL_BRANCH:-gki-${ANDROID_VER_LOCAL}-${KERNEL_VER_LOCAL}}}"
 SUSFS_PATCH="$SUSFS_FOLDER/kernel_patches/50_add_susfs_in_${SUSFS_BRANCH_LOCAL}.patch"
 
@@ -2213,22 +2204,6 @@ sed -i -e 's/goto show_pad;/return 0;/' ./fs/proc/task_mmu.c || true
 
   if [ "$ANDROID_VER_LOCAL" = "android14" ] && [ "$KERNEL_VER_LOCAL" = "6.1" ]; then
 sed -i -e 's/goto show_pad;/return 0;/' ./fs/proc/task_mmu.c || true
-  fi
-fi
-
-if [ "$ANDROID_VER_LOCAL" = "android16" ] && [ "$KERNEL_VER_LOCAL" = "6.12" ]; then
-  SELINUXFS="$COMMON_KERNEL_FOLDER/security/selinux/selinuxfs.c"
-
-  if [ -f "$SELINUXFS" ] && [ -n "${SELINUXFS_BACKUP:-}" ] && [ -f "$SELINUXFS_BACKUP" ]; then
-cp -a "$SELINUXFS_BACKUP" "$SELINUXFS"
-  elif [ -f "$SELINUXFS" ]; then
-sed -i \
-  -e '/ksu_selinux_hide_enabled/d' \
-  -e '/fake_status/d' \
-  -e '/initialize_fake_status/d' \
-  -e '/fake_status_initialize_key/d' \
-  -e 's/my_sel_open_handle_status/sel_open_handle_status/g' \
-  "$SELINUXFS" || true
   fi
 fi
 

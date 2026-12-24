@@ -44,25 +44,8 @@ pick() {
     END { print (exact != "" ? exact : last) }' <<< "$hits"
 }
 
-# The certificate of the official release asset, taken straight from github.com.
-# This is what the kernel itself checks in manager/apk_sign.c, so an APK that
-# does not carry it could not act as the manager anyway.
-# Nova's stable release carries only ksud/ksuinit/lkm assets, no APK at all, so
-# the newest release cannot always answer for the certificate; manager-ci can.
-reference_signer() {
-  local url rel
-  url=""
-  for rel in latest tags/manager-ci; do
-    url="$(gh api "repos/$UPSTREAM/releases/$rel" \
-      --jq '[.assets[].browser_download_url | select(endswith("-release.apk"))
-             | select(contains("spoofed") | not)] | .[0] // empty' 2>/dev/null || true)"
-    [ -n "$url" ] && break
-  done
-  [ -n "$url" ] || return 1
-  curl -fsSL --retry 3 --retry-delay 5 --retry-connrefused \
-    -o "$dl/reference.apk" "$url" || return 1
-  python3 -I "$SIGNER" "$dl/reference.apk" | cut -d' ' -f1
-}
+# The certificate the kernel checks in manager/apk_sign.c (kernel/Kbuild).
+SIGNER_SHA=947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef
 
 # A branch build has no release of its own, and the pair that upstream's own CI
 # built from that branch lives only as Actions artifacts. A repository's
@@ -71,13 +54,7 @@ reference_signer() {
 # same one the KernelSU Next builder uses. Nothing is trusted on that basis:
 # both APKs must match the driver and carry the official signing certificate.
 from_nightly_link() {
-  local signer a apk base b
-  signer="$(reference_signer || true)"
-  if [ -z "$signer" ]; then
-    echo "  cannot read the official signing certificate"
-    return 1
-  fi
-  echo "  reference signer: $signer"
+  local a apk base b
   rm -rf "$dl/nl"; mkdir -p "$dl/nl"
   for a in Manager Manager-spoofed; do
     curl -fsSL --retry 3 --retry-delay 5 --retry-connrefused -o "$dl/$a.zip" \
@@ -92,7 +69,7 @@ from_nightly_link() {
       echo "  x $base is build ${b:-?}, driver is $DRIVER_VER"
       return 1
     fi
-    if ! python3 -I "$SIGNER" "$apk" "$signer" >/dev/null; then
+    if ! python3 -I "$SIGNER" "$apk" "$SIGNER_SHA" >/dev/null; then
       echo "  x $base is not signed by the official manager certificate"
       return 1
     fi
@@ -125,14 +102,6 @@ CODEBERG_API="$CODEBERG_HOST/api/v1/repos/$CODEBERG_SLUG"
 
 # mirror-manager.yml copies the current Codeberg build here weekly.
 ARCHIVE_TAG=manager-archive
-
-REF_SIGNER=""
-signer_once() {
-  [ -n "$REF_SIGNER" ] && { printf '%s' "$REF_SIGNER"; return 0; }
-  REF_SIGNER="$(reference_signer || true)"
-  [ -n "$REF_SIGNER" ] || return 1
-  printf '%s' "$REF_SIGNER"
-}
 
 # Highest build in $1 that is at or below the driver. Never above it: a manager
 # ahead of its driver is the same uapi mismatch from the other side.
@@ -182,13 +151,7 @@ host_fetch() {
 # in manager/apk_sign.c. That gate, not the host it came from, is what makes a
 # non-GitHub source safe to take: an APK without it could not act as the manager.
 verify_signed() {
-  local signer
-  signer="$(signer_once || true)"
-  if [ -z "$signer" ]; then
-    echo "  cannot read the official signing certificate"
-    return 1
-  fi
-  if ! python3 -I "$SIGNER" "$1" "$signer" >/dev/null; then
+  if ! python3 -I "$SIGNER" "$1" "$SIGNER_SHA" >/dev/null; then
     echo "  x $(basename "$1") is not signed by the official manager certificate"
     return 1
   fi

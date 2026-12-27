@@ -42,6 +42,14 @@ bash "$TREE_SIDE" prepare
 export ANDROID_VER_LOCAL="$ANDROID_VER" KERNEL_VER_LOCAL="$KERNEL_VER" \
        SUSFS_KERNEL_BRANCH_LOCAL="$SUSFS_KERNEL_BRANCH"
 export OP_SPOOF_UNAME="${OP_SPOOF_UNAME:-true}"
+# SukiSU has tiann/KernelSU#4128 before susfs does: put back the function its patch deletes.
+if grep -qF -- '-    if (static_branch_unlikely(&fake_status_initialize_key) && !ret && !fake_status) {' \
+     "$SUSFS_FOLDER/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" &&
+   grep -qF 'if (static_branch_unlikely(&fake_status_initialize_key) && !fake_status) {' \
+     "$KSU_FOLDER/kernel/feature/selinux_hide.c"; then
+  patch -p1 -F0 --forward --no-backup-if-mismatch -d "$KSU_FOLDER" \
+    < "$SCRIPTS_DIR/../../patches/common/sukisu_status_open_susfs.patch"
+fi
 bash "$FIXER"
 
 # Driver side, and it has to land before the tree side's verify: that restores

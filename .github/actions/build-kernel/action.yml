@@ -1041,11 +1041,7 @@ runs:
 
         cd "$KERNEL_PLATFORM_FOLDER"
 
-        SUKISU_SETUP_SCRIPT="$(mktemp /tmp/rsksu_setup_XXXXXX.sh)"
-        trap 'rm -f "$SUKISU_SETUP_SCRIPT"' EXIT
-
         KSU_INPUT="${{ inputs.ksu_branch_or_hash }}"
-        SETUP_REF="${KSU_INPUT:-main}"
 
         # SukiSU's Gitea (git.nya.shirkneko.top:20003) does not answer GitHub's runners, and
         # GitHub's mirror stopped in 2026-11. Codeberg mirrors the Gitea with every commit, so
@@ -1053,38 +1049,6 @@ runs:
         SUKISU_CODEBERG="https://codeberg.org/shirkneko/SukiSU"
         SUKISU_GITEA="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU"
         SUKISU_GITHUB="https://github.com/SukiSU-Nova/SukiSU-Nova"
-        echo "Downloading SukiSU setup script from $SETUP_REF..."
-        got_setup=""
-        for url in "$SUKISU_CODEBERG/raw/${SETUP_REF}/kernel/setup.sh" \
-                   "$SUKISU_GITEA/raw/${SETUP_REF}/kernel/setup.sh" \
-                   "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/${SETUP_REF}/kernel/setup.sh" \
-                   "$SUKISU_CODEBERG/raw/main/kernel/setup.sh" \
-                   "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh"; do
-          tries=(--retry 3 --retry-delay 5 --retry-all-errors)
-          case "$url" in "$SUKISU_GITEA"/*) tries=(--connect-timeout 10 -m 60) ;; esac
-          if curl --fail --location --proto '=https' --tlsv1.2 -LSs \
-            "${tries[@]}" \
-            "$url" -o "$SUKISU_SETUP_SCRIPT"; then
-            got_setup="$url"; break
-          fi
-          echo "::warning::setup.sh not available at $url"
-        done
-        [ -n "$got_setup" ] || { echo "::error::Failed to download SukiSU setup.sh"; exit 1; }
-        echo "setup.sh from $got_setup"
-
-        SCRIPT_SIZE="$(stat -c%s "$SUKISU_SETUP_SCRIPT")"
-        if [ "$SCRIPT_SIZE" -lt 512 ]; then
-          echo "::error::Downloaded setup.sh is suspiciously small (${SCRIPT_SIZE} bytes). Aborting."
-          exit 1
-        fi
-
-        if ! head -n1 "$SUKISU_SETUP_SCRIPT" | grep -q '^#!'; then
-          echo "::error::Downloaded setup.sh does not start with a shebang. Aborting."
-          exit 1
-        fi
-
-        chmod +x "$SUKISU_SETUP_SCRIPT"
-
         if [ -z "$KSU_INPUT" ]; then
           echo "No branch/hash provided — using default installer mode."
         else
@@ -1092,7 +1056,7 @@ runs:
         fi
         # Fetch the commit blobless and name it main: Kbuild counts `rev-list --count main`
         # when its Gitea API call fails, which then counts up to the commit built.
-        # setup.sh skips its own clone when KernelSU exists.
+        # setup.sh is run from it and skips its own clone when KernelSU exists.
         export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
         for attempt in 1 2 3; do
           fetched=""
@@ -1110,7 +1074,7 @@ runs:
           done
           if [ -n "$fetched" ]; then
             echo "SukiSU at $(git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" log -1 --format='%h %cd %s'), $(git -C "$KERNEL_PLATFORM_FOLDER/KernelSU" rev-list --count main) commits"
-            bash "$SUKISU_SETUP_SCRIPT" ${KSU_INPUT:+"$KSU_INPUT"} || true
+            bash "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/setup.sh" ${KSU_INPUT:+"$KSU_INPUT"} || true
           else
             rm -rf "$KERNEL_PLATFORM_FOLDER/KernelSU"
           fi

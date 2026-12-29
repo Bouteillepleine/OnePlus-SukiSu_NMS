@@ -50,6 +50,12 @@ if grep -qF -- '-    if (static_branch_unlikely(&fake_status_initialize_key) && 
   patch -p1 -F0 --forward --no-backup-if-mismatch -d "$KSU_FOLDER" \
     < "$SCRIPTS_DIR/../../patches/common/sukisu_status_open_susfs.patch"
 fi
+# From 12-29 susfs has tiann/KernelSU#4129 and #4141 before SukiSU does, and its patch only fits with them.
+CTX="$SCRIPTS_DIR/../../patches/common/sukisu_context_check_susfs.patch"
+if grep -qF 'resolve_access_context_sid' "$SUSFS_FOLDER/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" &&
+   ! patch -p1 -l -R -f -s -F0 --dry-run -d "$KSU_FOLDER" < "$CTX" >/dev/null 2>&1; then
+  patch -p1 -l -f -F0 --no-backup-if-mismatch -d "$KSU_FOLDER" < "$CTX"
+fi
 bash "$FIXER"
 
 # Driver side, and it has to land before the tree side's verify: that restores

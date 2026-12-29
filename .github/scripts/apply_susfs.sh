@@ -42,11 +42,18 @@ bash "$TREE_SIDE" prepare
 export ANDROID_VER_LOCAL="$ANDROID_VER" KERNEL_VER_LOCAL="$KERNEL_VER" \
        SUSFS_KERNEL_BRANCH_LOCAL="$SUSFS_KERNEL_BRANCH"
 export OP_SPOOF_UNAME="${OP_SPOOF_UNAME:-true}"
-# susfs has tiann/KernelSU#4129 and #4141 before SukiSU does, and its patch only fits with them.
+# SukiSU has tiann/KernelSU#4128 before susfs does: put back the function its patch deletes.
+if grep -qF -- '-    if (static_branch_unlikely(&fake_status_initialize_key) && !ret && !fake_status) {' \
+     "$SUSFS_FOLDER/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" &&
+   grep -qF 'if (static_branch_unlikely(&fake_status_initialize_key) && !fake_status) {' \
+     "$KSU_FOLDER/kernel/feature/selinux_hide.c"; then
+  patch -p1 -F0 --forward --no-backup-if-mismatch -d "$KSU_FOLDER" \
+    < "$SCRIPTS_DIR/../../patches/common/sukisu_status_open_susfs.patch"
+fi
+# From 12-29 susfs has tiann/KernelSU#4129 and #4141 before SukiSU does, and its patch only fits with them.
 CTX="$SCRIPTS_DIR/../../patches/common/sukisu_context_check_susfs.patch"
-if patch -p1 -l -R -f -s -F0 --dry-run -d "$KSU_FOLDER" < "$CTX" >/dev/null 2>&1; then
-  echo "SukiSU has the SELinux context check itself"
-else
+if grep -qF 'resolve_access_context_sid' "$SUSFS_FOLDER/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" &&
+   ! patch -p1 -l -R -f -s -F0 --dry-run -d "$KSU_FOLDER" < "$CTX" >/dev/null 2>&1; then
   patch -p1 -l -f -F0 --no-backup-if-mismatch -d "$KSU_FOLDER" < "$CTX"
 fi
 bash "$FIXER"

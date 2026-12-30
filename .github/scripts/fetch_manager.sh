@@ -132,18 +132,18 @@ host_names() {
   esac
 }
 
-# Download asset $3 of tag $2 from host $1 into $dl.
+# Download asset $3 of tag $2 from host $1 into $dl, over what a broken download left there.
 host_fetch() {
   case "$1" in
     gitea)  curl -fsSL -m 300 --retry 3 --retry-delay 5 --retry-connrefused \
               -o "$dl/$3" "$GITEA_REPO/releases/download/$2/$3" ;;
-    github) gh release download "$2" -R "$UPSTREAM" --pattern "$3" --dir "$dl" ;;
+    github) gh release download "$2" -R "$UPSTREAM" --pattern "$3" --dir "$dl" --clobber ;;
     # Codeberg downloads can stop short (a cancelled HTTP/2 stream, or a 200 that
     # closes a few KB early) or stall, none of which curl retries by default.
     codeberg) curl -fsSL --http1.1 -m 300 --speed-limit 4096 --speed-time 60 \
               --retry 4 --retry-delay 10 --retry-all-errors \
               -o "$dl/$3" "$CODEBERG_REPO/releases/download/$2/$3" ;;
-    archive) gh release download "$2" -R "$GITHUB_REPOSITORY" --pattern "$3" --dir "$dl" ;;
+    archive) gh release download "$2" -R "$GITHUB_REPOSITORY" --pattern "$3" --dir "$dl" --clobber ;;
   esac
 }
 
@@ -167,13 +167,9 @@ verify_signed() {
 # gone empty too, and on 2026-11-30 the CI moved from cnb.cool to Codeberg, which
 # is ranked alongside them, as is our own archive of past Codeberg builds.
 from_release() {
-  local tags family t names n s tag fallback_tag fallback_normal b host cand fetched=0
+  local family t names n s tag fallback_tag fallback_normal b host cand fetched=0
 
-  tags="$(gh release list -R "$UPSTREAM" -L 50 --json tagName,isPrerelease,isDraft \
-    -q '.[] | select((.isPrerelease or .isDraft) | not) | .tagName')"
-  [ -n "$tags" ] || { echo "  $UPSTREAM has no release"; return 1; }
-
-  family="$(grep -E "^$(printf '%s' "$KSU_REF" | sed 's/[.]/\\./g')(-r[0-9]+)?$" <<< "$tags" || true)"
+  family="$(grep -E "$family_re" <<< "$tags" || true)"
   if [ -n "$family" ]; then
     tag="" fallback_tag="" fallback_normal=""
     for t in $family; do
@@ -199,8 +195,8 @@ from_release() {
                done
                b="$(best_at_or_below "$(host_names archive "$ARCHIVE_TAG")")"
                [ -z "$b" ] || printf '%s\tarchive\t%s\n' "$b" "$ARCHIVE_TAG"
-               t="$(head -n1 <<< "$tags")"
-               b="$(best_at_or_below "$(host_names github "$t")")"
+               t="$(head -n1 <<< "$tags")" b=""
+               [ -z "$t" ] || b="$(best_at_or_below "$(host_names github "$t")")"
                [ -z "$b" ] || printf '%s\tgithub\t%s\n' "$b" "$t"
              } | sort -t"$(printf '\t')" -k1,1nr )"
     [ -n "$cand" ] || { echo "  no manager at or below driver $DRIVER_VER"; return 1; }
@@ -223,9 +219,9 @@ from_release() {
       s="$(pick "$names" "-spoofed")"
       tag="$t"
       if [ "$b" = "$DRIVER_VER" ]; then
-        reasons+=("\`$KSU_REF\` has no release of its own, so this is the \`$t\` build that matches driver $DRIVER_VER")
+        reasons+=("$no_own, so this is the \`$t\` build that matches driver $DRIVER_VER")
       else
-        reasons+=("\`$KSU_REF\` has no release of its own, so this is \`$t\` build $b -- the newest upstream manager at or below driver $DRIVER_VER")
+        reasons+=("$no_own, so this is \`$t\` build $b -- the newest upstream manager at or below driver $DRIVER_VER")
       fi
       break
     done <<< "$cand"
@@ -255,12 +251,20 @@ from_release() {
   esac
 }
 
+# Upstream's releases. When GitHub does not answer, the other hosts are still asked.
+tags="" no_own="\`$KSU_REF\` has no release of its own"
+for try in 1 2 3; do
+  tags="$(gh release list -R "$UPSTREAM" -L 50 --json tagName,isPrerelease,isDraft \
+    -q '.[] | select((.isPrerelease or .isDraft) | not) | .tagName')" && break
+  [ "$try" = 3 ] || sleep $((try * 5))
+done
+[ -n "$tags" ] || { echo "::warning::could not read the releases of $UPSTREAM"; no_own="the releases of $UPSTREAM could not be read"; }
+family_re="^$(printf '%s' "$KSU_REF" | sed 's/[.]/\\./g')(-r[0-9]+)?$"
+
 # A tag build is served by its own release assets, so only reach for the CI
 # artifacts when the ref is a branch.
 sources="from_release"
-if ! grep -qE "^$(printf '%s' "$KSU_REF" | sed 's/[.]/\\./g')(-r[0-9]+)?$" \
-     <<< "$(gh release list -R "$UPSTREAM" -L 50 --json tagName,isPrerelease,isDraft \
-            -q '.[] | select((.isPrerelease or .isDraft) | not) | .tagName')"; then
+if ! grep -qE "$family_re" <<< "$tags"; then
   sources="from_nightly_link from_release"
 fi
 

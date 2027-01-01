@@ -45,7 +45,7 @@ fj_manager_into() {
 # gh prints the error body on stdout, so a repo we cannot read must not pass as an id.
 archive_rows() {
   local rid repo="${1:-$GITHUB_REPOSITORY}"
-  rid="$(gh api "repos/$repo/releases?per_page=100" \
+  rid="$(gh api "repos/$repo/releases?per_page=100" --paginate \
          --jq ".[] | select(.tag_name == \"$ARCHIVE_TAG\") | .id" 2>/dev/null | head -n1 || true)"
   [[ "$rid" =~ ^[0-9]+$ ]] || return 0
   gh api "repos/$repo/releases/$rid/assets?per_page=100" --paginate \
@@ -74,13 +74,13 @@ build_in_name() {
 archive_keep() {
   local b id name label arg="$1"
   [ -n "${GITHUB_REPOSITORY:-}" ] || return 0
-  archive_ensure || return 0
+  archive_ensure || return 1
   b="$(build_in_name "$(basename "$1")")"
   while IFS=$'\t' read -r id name label; do
     { [ -n "${id:-}" ] && [ "$(build_in_name "$name")" = "$b" ]; } || continue
     if [ -n "${2:-}" ] && [ -z "$label" ]; then
-      gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$id" -f name="$name" -f label="commit $2" >/dev/null \
-        && echo "  labelled $name with ${2:0:8}"
+      gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$id" -f name="$name" -f label="commit $2" >/dev/null || return 1
+      echo "  labelled $name with ${2:0:8}"
     fi
     return 0
   done < <(archive_rows)

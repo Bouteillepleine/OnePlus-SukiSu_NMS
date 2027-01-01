@@ -1128,6 +1128,7 @@ jobs:
           UPSTREAM: SukiSU-Nova/SukiSU-Nova
           OUT_DIR: managers
           KSU_REF: ${{ fromJSON(needs.set-op-model.outputs.ksu_options_normalized)[0].hash }}
+          KSU_SHA: ${{ needs.set-op-model.outputs.ksu_resolved_hash }}
         run: |
           set -euo pipefail
           DRIVER_VER="$(for z in downloaded-artifacts/AK3_*.zip; do n="$(basename "$z" .zip)"; IFS=_ read -ra p <<< "${n#AK3_}"; echo "${p[3]:-}"; done | sort -u)"

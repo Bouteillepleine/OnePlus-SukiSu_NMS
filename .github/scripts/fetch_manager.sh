@@ -4,19 +4,23 @@ set -euo pipefail
 for v in UPSTREAM DRIVER_VER KSU_REF OUT_DIR GH_TOKEN GITHUB_ENV; do
   [ -n "${!v:-}" ] || { echo "::error::fetch_manager: $v is not set"; exit 1; }
 done
+KSU_SHA="${KSU_SHA:-}"
 
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SIGNER="$SCRIPTS_DIR/apk_signer_digest.py"
 [ -f "$SIGNER" ] || { echo "::error::fetch_manager: $SIGNER is missing"; exit 1; }
+# shellcheck source=sukisu_manager_lib.sh
+. "$SCRIPTS_DIR/sukisu_manager_lib.sh"
 
 mkdir -p "$OUT_DIR"
 dl="$(mktemp -d)"
 reasons=()
-build="" normal_path="" spoofed_path="" source_md="" src_host=""
+build="" normal_path="" source_md=""
 
+# Upstream ships no spoofed manager, so only the plain one is looked for.
 # The kernels are arm64, so of a per-ABI split build only arm64-v8a is of any
 # use here. The CI artifacts ship one un-split APK
-# (SukiSU_v4.3.0-r2_41184-release.apk); the manager-ci release splits per ABI,
+# (SukiSU_Nova_v3.0.1_35204-release.apk); the manager-ci release splits per ABI,
 # and the Nova rename put a brand word in front of the version
 # (SukiSU_Nova_v3.0.0_30000-arm64-v8a-release.apk), so that word is optional
 # here -- both namings are in flight at once. Anchoring both '_'-delimited
@@ -25,17 +29,16 @@ build="" normal_path="" spoofed_path="" source_md="" src_host=""
 apk_re='^SukiSU(_[A-Za-z]+)?_[^_]*_[0-9]+(-arm64-v8a)?-release'
 
 build_of() {
-  sed -nE 's/.*_([0-9]+)(-arm64-v8a)?-release(-spoofed)?\.apk$/\1/p' <<< "$1"
+  sed -nE 's/.*_([0-9]+)(-arm64-v8a)?-release\.apk$/\1/p' <<< "$1"
 }
 
-# Newest build among $1, preferring an exact $DRIVER_VER hit. $2 is "" or
-# "-spoofed". The build number is read off the name rather than sorted on a
-# field, because an ABI segment can itself hold a '_' (x86_64). A miss has to
-# return empty rather than fail: pipefail would otherwise abort the script on
-# any source that carries a plain manager but no spoofed one.
+# Newest build among $1, preferring an exact $DRIVER_VER hit. The build number
+# is read off the name rather than sorted on a field, because an ABI segment can
+# itself hold a '_' (x86_64). A miss returns empty rather than failing, which
+# pipefail would turn into an abort.
 pick() {
   local hits
-  hits="$(grep -E -- "${apk_re}${2}\.apk\$" <<< "$1" || true)"
+  hits="$(grep -E -- "${apk_re}\.apk\$" <<< "$1" || true)"
   [ -n "$hits" ] || return 0
   awk -v want="$DRIVER_VER" '
     { b=$0; sub(/.*_/,"",b); sub(/-.*/,"",b)
@@ -44,52 +47,10 @@ pick() {
     END { print (exact != "" ? exact : last) }' <<< "$hits"
 }
 
-# The certificate the kernel checks in manager/apk_sign.c (kernel/Kbuild).
-SIGNER_SHA=947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef
-
-# A branch build has no release of its own, and the pair that upstream's own CI
-# built from that branch lives only as Actions artifacts. A repository's
-# GITHUB_TOKEN cannot read another repository's artifacts, so nightly.link --
-# which proxies public artifacts unauthenticated -- is the route to them, the
-# same one the KernelSU Next builder uses. Nothing is trusted on that basis:
-# both APKs must match the driver and carry the official signing certificate.
-from_nightly_link() {
-  local a apk base b
-  rm -rf "$dl/nl"; mkdir -p "$dl/nl"
-  for a in Manager Manager-spoofed; do
-    curl -fsSL --retry 3 --retry-delay 5 --retry-connrefused -o "$dl/$a.zip" \
-      "https://nightly.link/$UPSTREAM/workflows/build-manager/$KSU_REF/$a.zip" || return 1
-    unzip -oqq "$dl/$a.zip" -d "$dl/nl" || return 1
-  done
-  for apk in "$dl/nl"/*.apk; do
-    [ -f "$apk" ] || continue
-    base="$(basename "$apk")"
-    b="$(build_of "$base")"
-    if [ "$b" != "$DRIVER_VER" ]; then
-      echo "  x $base is build ${b:-?}, driver is $DRIVER_VER"
-      return 1
-    fi
-    if ! python3 -I "$SIGNER" "$apk" "$SIGNER_SHA" >/dev/null; then
-      echo "  x $base is not signed by the official manager certificate"
-      return 1
-    fi
-    case "$base" in
-      *-release-spoofed.apk) spoofed_path="$apk" ;;
-      *-release.apk)         normal_path="$apk" ;;
-    esac
-    echo "  ok $base"
-  done
-  [ -n "$normal_path" ] && [ -n "$spoofed_path" ] || return 1
-  build="$DRIVER_VER"
-  source_md="the upstream CI build of \`$KSU_REF\`, [proxied by nightly.link](https://nightly.link/$UPSTREAM/workflows/build-manager/$KSU_REF/Manager.zip)"
-}
-
-# Upstream's own Gitea. kernel/Kbuild already reads LOCAL_COUNT from this host, so
-# it is where the driver version itself comes from; GitHub is a mirror of it.
-GITEA_HOST="${GITEA_HOST:-https://git.nya.shirkneko.top:20003}"
-GITEA_SLUG="${GITEA_SLUG:-shirkneko/SukiSU}"
-GITEA_REPO="$GITEA_HOST/$GITEA_SLUG"
-GITEA_API="$GITEA_HOST/api/v1/repos/$GITEA_SLUG"
+# Upstream's own Forgejo. kernel/Kbuild already reads LOCAL_COUNT from this host,
+# so it is where the driver version itself comes from; GitHub is a mirror of it.
+GITEA_REPO="$FORGEJO_REPO"
+GITEA_API="$FORGEJO_API"
 
 # Upstream's Gitea CI publishes every manager-ci build as a rolling Codeberg
 # release; the manager-ci release on the Gitea itself carries no assets and links
@@ -100,8 +61,9 @@ CODEBERG_SLUG="${CODEBERG_SLUG:-zako_nya/SukiSU}"
 CODEBERG_REPO="$CODEBERG_HOST/$CODEBERG_SLUG"
 CODEBERG_API="$CODEBERG_HOST/api/v1/repos/$CODEBERG_SLUG"
 
-# mirror-manager.yml copies the current Codeberg build here weekly.
-ARCHIVE_TAG=manager-archive
+# ARCHIVE_TAG (sukisu_manager_lib.sh): mirror-manager.yml fills it daily, and
+# from_forgejo_run below adds what it fetches. The main builder's is public and read too.
+ARCHIVE_SRC=Bouteillepleine/OPlus-Kernels_SUSFS_NMS
 
 # Highest build in $1 that is at or below the driver. Never above it: a manager
 # ahead of its driver is the same uapi mismatch from the other side.
@@ -127,8 +89,8 @@ host_names() {
     github) gh release view "$2" -R "$UPSTREAM" --json assets -q '.assets[].name' 2>/dev/null || true ;;
     codeberg) curl -fsSL -m 60 --retry 2 --retry-delay 3 "$CODEBERG_API/releases/tags/$2" 2>/dev/null \
               | jq -r '.assets[]?.name' 2>/dev/null || true ;;
-    archive) [ -z "${GITHUB_REPOSITORY:-}" ] || gh release view "$2" -R "$GITHUB_REPOSITORY" \
-              --json assets -q '.assets[].name' 2>/dev/null || true ;;
+    archive) [ -z "${GITHUB_REPOSITORY:-}" ] || archive_names
+             archive_names "$ARCHIVE_SRC" ;;
   esac
 }
 
@@ -143,7 +105,8 @@ host_fetch() {
     codeberg) curl -fsSL --http1.1 -m 300 --speed-limit 4096 --speed-time 60 \
               --retry 4 --retry-delay 10 --retry-all-errors \
               -o "$dl/$3" "$CODEBERG_REPO/releases/download/$2/$3" ;;
-    archive) gh release download "$2" -R "$GITHUB_REPOSITORY" --pattern "$3" --dir "$dl" --clobber ;;
+    archive) gh release download "$2" -R "$GITHUB_REPOSITORY" --pattern "$3" --dir "$dl" --clobber \
+               || gh release download "$2" -R "$ARCHIVE_SRC" --pattern "$3" --dir "$dl" --clobber ;;
   esac
 }
 
@@ -167,25 +130,16 @@ verify_signed() {
 # gone empty too, and on 2026-11-30 the CI moved from cnb.cool to Codeberg, which
 # is ranked alongside them, as is our own archive of past Codeberg builds.
 from_release() {
-  local family t names n s tag fallback_tag fallback_normal b host cand fetched=0
+  local family t names n tag b host cand fetched=0
 
   family="$(grep -E "$family_re" <<< "$tags" || true)"
   if [ -n "$family" ]; then
-    tag="" fallback_tag="" fallback_normal=""
+    tag=""
     for t in $family; do
-      names="$(host_names github "$t" | grep -E -- "${apk_re}(-spoofed)?\.apk\$" || true)"
-      n="$(pick "$names" "")"
-      s="$(pick "$names" "-spoofed")"
-      if [ -n "$n" ] && [ -n "$s" ]; then tag="$t"; break; fi
-      if [ -n "$n" ] && [ -z "$fallback_tag" ]; then
-        fallback_tag="$t" fallback_normal="$n"
-      fi
+      n="$(pick "$(host_names github "$t")")"
+      if [ -n "$n" ]; then tag="$t"; break; fi
     done
-    if [ -z "$tag" ] && [ -n "$fallback_tag" ]; then
-      tag="$fallback_tag" n="$fallback_normal" s=""
-      echo "::warning::no release in the $KSU_REF family ships a spoofed manager; attaching the plain one from $tag only"
-    fi
-    [ -n "$tag" ] || { echo "  no release pairs a manager APK with $KSU_REF"; return 1; }
+    [ -n "$tag" ] || { echo "  no release in the $KSU_REF family has a manager APK"; return 1; }
     host=github
   else
     # One line per candidate: "<build>\t<host>\t<tag>", best build first.
@@ -201,13 +155,12 @@ from_release() {
              } | sort -t"$(printf '\t')" -k1,1nr )"
     [ -n "$cand" ] || { echo "  no manager at or below driver $DRIVER_VER"; return 1; }
 
-    tag="" n="" s=""
+    tag="" n=""
     while IFS="$(printf '\t')" read -r b host t; do
       [ -n "${b:-}" ] || continue
       echo "  candidate: $t on $host, build $b"
-      names="$(names_at "$(host_names "$host" "$t")" "$b" \
-               | grep -E -- "${apk_re}(-spoofed)?\.apk\$" || true)"
-      n="$(pick "$names" "")"
+      names="$(names_at "$(host_names "$host" "$t")" "$b")"
+      n="$(pick "$names")"
       [ -n "$n" ] || { echo "    no arm64 plain APK"; continue; }
       # A host that lists the APK but cannot deliver it passes to the next candidate.
       if ! { host_fetch "$host" "$t" "$n" && verify_signed "$dl/$n"; } </dev/null; then
@@ -216,7 +169,6 @@ from_release() {
         continue
       fi
       fetched=1
-      s="$(pick "$names" "-spoofed")"
       tag="$t"
       if [ "$b" = "$DRIVER_VER" ]; then
         reasons+=("$no_own, so this is the \`$t\` build that matches driver $DRIVER_VER")
@@ -226,7 +178,6 @@ from_release() {
       break
     done <<< "$cand"
     [ -n "$tag" ] || { echo "  no candidate carried an arm64 manager"; return 1; }
-    [ -n "$s" ] || echo "::warning::no release in the $KSU_REF family ships a spoofed manager; attaching the plain one from $tag only"
   fi
 
   if [ "$fetched" != 1 ]; then
@@ -234,21 +185,44 @@ from_release() {
     verify_signed "$dl/$n" || return 1
   fi
   normal_path="$dl/$n"
-  if [ -n "$s" ]; then
-    if host_fetch "$host" "$tag" "$s" && verify_signed "$dl/$s"; then
-      spoofed_path="$dl/$s"
-    else
-      s=""
-    fi
-  fi
   build="$(build_of "$n")"
-  src_host="$host"
+
   case "$host" in
     gitea) source_md="the upstream prerelease [$tag]($GITEA_REPO/releases/tag/$tag) on upstream's own Gitea -- GitHub's mirror of it is stale" ;;
     codeberg) source_md="upstream's CI build on [Codeberg]($CODEBERG_REPO/releases/tag/$tag), where upstream publishes the newest \`$tag\` build" ;;
-    archive) source_md="upstream's CI build from [Codeberg]($CODEBERG_REPO/releases/tag/manager-ci), kept by this repo's mirror since Codeberg holds only the newest build" ;;
+    archive) source_md="upstream's CI build, kept in our archive since Forgejo drops CI artifacts after 7 days and Codeberg holds only the newest build" ;;
     *)     source_md="the upstream release [$tag](https://github.com/$UPSTREAM/releases/tag/$tag)" ;;
   esac
+}
+
+# The exact build of the driver, from the archive.
+from_archive() {
+  local n
+  n="$(names_at "$(host_names archive "$ARCHIVE_TAG")" "$DRIVER_VER")"
+  n="$(pick "$n")"
+  [ -n "$n" ] || { echo "  the archive has no build $DRIVER_VER"; return 1; }
+  host_fetch archive "$ARCHIVE_TAG" "$n" && verify_signed "$dl/$n" || return 1
+  normal_path="$dl/$n" build="$DRIVER_VER"
+  source_md="upstream's CI build $DRIVER_VER, kept in our archive"
+}
+
+# The manager upstream's Forgejo CI built from the very commit the kernels came
+# from. It is kept for 7 days only, so it also goes into the archive.
+from_forgejo_run() {
+  local run idx n b
+  [ -n "$KSU_SHA" ] || { echo "  no kernel commit to look up"; return 1; }
+  read -r run idx <<< "$(fj_run_of "$KSU_SHA")" || true
+  [ -n "${run:-}" ] || { echo "  no successful ci.yml run for ${KSU_SHA:0:8} on upstream's Forgejo"; return 1; }
+  echo "  ci.yml run $idx built ${KSU_SHA:0:8}"
+  fj_manager_into "$run" "$dl/fj" || return 1
+  n="$(pick "$(cd "$dl/fj" && ls -1)")"
+  [ -n "$n" ] || { echo "  run $idx carries no arm64 manager APK"; return 1; }
+  b="$(build_of "$n")"
+  [ "$b" = "$DRIVER_VER" ] || { echo "  x $n is build $b, driver is $DRIVER_VER"; return 1; }
+  verify_signed "$dl/fj/$n" || return 1
+  archive_keep "$dl/fj/$n" "$KSU_SHA" || echo "::warning::could not keep $n in $ARCHIVE_TAG"
+  normal_path="$dl/fj/$n" build="$b"
+  source_md="upstream's [CI build]($FORGEJO_REPO/actions/runs/$idx) of \`${KSU_SHA:0:8}\`"
 }
 
 # Upstream's releases. When GitHub does not answer, the other hosts are still asked.
@@ -261,11 +235,11 @@ done
 [ -n "$tags" ] || { echo "::warning::could not read the releases of $UPSTREAM"; no_own="the releases of $UPSTREAM could not be read"; }
 family_re="^$(printf '%s' "$KSU_REF" | sed 's/[.]/\\./g')(-r[0-9]+)?$"
 
-# A tag build is served by its own release assets, so only reach for the CI
-# artifacts when the ref is a branch.
+# A tag build is served by its own release assets. A branch build takes the
+# driver's exact build first and only then the nearest one below it.
 sources="from_release"
 if ! grep -qE "$family_re" <<< "$tags"; then
-  sources="from_nightly_link from_release"
+  sources="from_archive from_forgejo_run from_release"
 fi
 
 for source in $sources; do
@@ -274,7 +248,7 @@ for source in $sources; do
     echo "::endgroup::"
     break
   fi
-  build="" normal_path="" spoofed_path="" source_md="" src_host=""
+  build="" normal_path="" source_md=""
   echo "::endgroup::"
 done
 
@@ -284,17 +258,9 @@ if [ -z "$normal_path" ]; then
 fi
 
 cp "$normal_path" "$OUT_DIR/SukiSU_${build}_normal.apk"
-spoofed_name=""
-if [ -n "$spoofed_path" ]; then
-  spoofed_name="SukiSU_$(build_of "$(basename "$spoofed_path")")_spoofed.apk"
-  cp "$spoofed_path" "$OUT_DIR/$spoofed_name"
-elif [ "$src_host" = codeberg ] || [ "$src_host" = archive ]; then
-  reasons+=("upstream publishes no spoofed package for its CI builds")
-else
-  reasons+=("the spoofed package is not published for this ref, so take it from the \`Manager-spoofed\` artifact of the matching [Build Manager run](https://github.com/$UPSTREAM/actions/workflows/build-manager.yml)")
-fi
 if [ "$build" -ne "$DRIVER_VER" ]; then
   reasons+=("the kernels report $DRIVER_VER")
+  echo "::warning::no SukiSU manager build $DRIVER_VER is available; attaching $build, the nearest one below it"
 fi
 note=""
 if [ "${#reasons[@]}" -gt 0 ]; then
@@ -305,7 +271,6 @@ fi
   echo "MGR_BUILD=$build"
   echo "MGR_SOURCE=$source_md"
   echo "MGR_NORMAL=SukiSU_${build}_normal.apk"
-  echo "MGR_SPOOFED=$spoofed_name"
   echo "MGR_NOTE=$note"
 } >> "$GITHUB_ENV"
 
